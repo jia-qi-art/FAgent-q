@@ -1,0 +1,312 @@
+﻿from __future__ import annotations
+
+import os
+from typing import Literal
+from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).parent))
+
+DEPS = Path(__file__).resolve().parent / ".deps"
+if DEPS.exists():
+    sys.path.insert(0, str(DEPS))
+
+# ErnieBot 认证配置：优先读环境变量，否则使用默认值
+os.environ.setdefault("ERNIE_API_KEY", "dPiR9tEhhwi9ioLWmFrj1ZFB")
+os.environ.setdefault("ERNIE_SECRET_KEY", "nLYGWiCG7nwt76rq2Jplz7wigQYscYGO")
+
+import json
+import time
+
+from fastapi import FastAPI, HTTPException, Query
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+import data_service as svc
+
+
+app = FastAPI(title="Relation-EVGAT Industrial Diagnosis Agent", version="0.1.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["http://localhost:5173", "http://127.0.0.1:5173", "*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+class TrainRequest(BaseModel):
+    dataset: str = "WaDI_A2_ds10"
+    epochs: int = Field(default=1, ge=1, le=12)
+    max_train_windows: int = Field(default=1000, ge=100, le=20000)
+    eval_stride: int = Field(default=8, ge=1, le=64)
+    edge_mode: Literal["none", "corr", "corr_lag", "full"] = "full"
+    use_relation_degradation: bool = True
+
+
+class AgentRequest(BaseModel):
+    dataset: str = "WaDI_A2_ds10"
+    question: str
+    event_id: int | None = None
+    image_base64: str | None = None
+
+
+class DocxRequest(BaseModel):
+    file_base64: str
+
+
+class OCRRequest(BaseModel):
+    image_base64: str
+
+
+class CrossModalRequest(BaseModel):
+    dataset: str = "WaDI_A2_ds10"
+    doc_text: str
+    doc_info: dict | None = None
+    event_id: int | None = None
+
+
+@app.get("/api/health")
+def health():
+    return svc.health()
+
+
+@app.get("/api/datasets")
+def datasets():
+    return {"datasets": svc.available_datasets()}
+
+
+@app.post("/api/jobs/train")
+def train(req: TrainRequest):
+    try:
+        job = svc.create_train_job(req.dataset, req.model_dump())
+        return {"job_id": job.job_id, "status": job.status, "dataset": job.dataset}
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/jobs/{job_id}")
+def job_status(job_id: str):
+    try:
+        return svc.get_job(job_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Job not found: {job_id}") from exc
+
+
+@app.get("/api/overview")
+def overview(dataset: str = "WaDI_A2_ds10"):
+    try:
+        return svc.overview(dataset)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/timeseries")
+def timeseries(dataset: str = "WaDI_A2_ds10", start: int | None = None, end: int | None = None):
+    try:
+        return svc.timeseries(dataset, start, end)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/relation-graph")
+def relation_graph(dataset: str = "WaDI_A2_ds10", event_id: int | None = Query(default=None)):
+    try:
+        return svc.relation_graph(dataset, event_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/root-cause")
+def root_cause(dataset: str = "WaDI_A2_ds10", event_id: int | None = Query(default=None)):
+    try:
+        return svc.root_cause(dataset, event_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/agent/ask")
+def agent(req: AgentRequest):
+    try:
+        ocr_text: str | None = None
+        if req.image_base64:
+            ocr_result = svc.ocr_extract_image(req.image_base64)
+            if ocr_result["success"]:
+                ocr_text = ocr_result["text"]
+        return svc.agent_answer(req.dataset, req.question, req.event_id, ocr_text=ocr_text)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.post("/api/ocr/extract")
+def ocr_extract(req: OCRRequest):
+    """工厂文档图片 OCR 文字提取（DB + SVTR_LCNet）。"""
+    result = svc.ocr_extract_image(req.image_base64)
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result.get("error", "OCR failed"))
+    return result
+
+
+@app.post("/api/ocr/extract-info")
+def ocr_extract_info(req: OCRRequest):
+    """工厂文档图片 → OCR 提取文字 → ErnieBot 抽取关键信息。"""
+    ocr_result = svc.ocr_extract_image(req.image_base64)
+    if not ocr_result["success"]:
+        raise HTTPException(status_code=400, detail=ocr_result.get("error", "OCR failed"))
+    info_result = svc.extract_industrial_info(ocr_result["text"])
+    return {
+        "ocr_text": ocr_result["text"],
+        "ocr_items_count": len(ocr_result.get("items", [])),
+        "industrial_info": info_result.get("info", {}),
+        "info_raw": info_result.get("raw", ""),
+    }
+
+
+@app.post("/api/document/extract")
+def document_extract(req: DocxRequest):
+    """DOCX 文档文字提取（python-docx）。"""
+    result = svc.extract_docx_text(req.file_base64)
+    if not result["success"]:
+        raise HTTPException(status_code=400, detail=result.get("error", "extraction failed"))
+    return result
+
+
+@app.post("/api/document/extract-info")
+def document_extract_info(req: DocxRequest):
+    """
+    DOCX 文档文字提取 → ErnieBot 抽取工业关键信息。
+    """
+    doc_result = svc.extract_docx_text(req.file_base64)
+    if not doc_result["success"]:
+        raise HTTPException(status_code=400, detail=doc_result.get("error", "extraction failed"))
+
+    info_result = svc.extract_industrial_info(doc_result["text"])
+    return {
+        "doc_text": doc_result["text"],
+        "paragraphs_count": doc_result.get("paragraphs_count", 0),
+        "industrial_info": info_result.get("info", {}),
+        "info_raw": info_result.get("raw", ""),
+    }
+
+
+@app.post("/api/agent/cross-modal")
+def cross_modal(req: CrossModalRequest):
+    """
+    跨模态关联分析：
+    将质检文档信息与传感器异常检测数据关联，辅助缺陷溯源。
+    """
+    try:
+        doc_info = req.doc_info or {}
+        result = svc.cross_modal_analyze(req.dataset, req.doc_text, doc_info, req.event_id)
+        if not result["success"]:
+            raise HTTPException(status_code=500, detail=result.get("error", "analysis failed"))
+        return result
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/report")
+def report(dataset: str = "WaDI_A2_ds10", event_id: int | None = Query(default=None)):
+    try:
+        return svc.report(dataset, event_id)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+# ---------- 诊断任务 ----------
+
+class DiagnosisRequest(BaseModel):
+    dataset: str = "WaDI_A2_ds10"
+    event_id: int | None = None
+    question: str = "为什么报警？"
+    use_llm: bool = True
+
+
+@app.post("/api/diagnosis/tasks")
+def create_diagnosis(req: DiagnosisRequest):
+    try:
+        task = svc.create_diagnosis_task(req.dataset, req.event_id, req.question)
+        return {
+            "task_id": task.task_id,
+            "status": task.status,
+            "stage": task.stage,
+            "dataset": task.dataset,
+        }
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@app.get("/api/diagnosis/tasks/{task_id}")
+def get_diagnosis(task_id: str):
+    try:
+        return svc.get_diagnosis_task(task_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Task not found: {task_id}") from exc
+
+
+def _sse_stream(chunks: list[str], event_type: str):
+    """将字符串列表转为 SSE 事件流。"""
+    def generate():
+        for text in chunks:
+            yield f"event: {event_type}\ndata: {json.dumps({'text': text}, ensure_ascii=False)}\n\n"
+    return generate()
+
+
+@app.get("/api/diagnosis/tasks/{task_id}/thinking/stream")
+def diagnosis_thinking_stream(task_id: str):
+    try:
+        data = svc.get_diagnosis_chunks(task_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Task not found: {task_id}") from exc
+    return StreamingResponse(
+        _sse_stream(data["thinking_chunks"], "thinking"),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@app.get("/api/diagnosis/tasks/{task_id}/report/stream")
+def diagnosis_report_stream(task_id: str):
+    try:
+        data = svc.get_diagnosis_chunks(task_id)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=f"Task not found: {task_id}") from exc
+    return StreamingResponse(
+        _sse_stream(data["report_chunks"], "report"),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+# ---------- 知识库 ----------
+
+class KnowledgeUploadRequest(BaseModel):
+    filename: str
+    content: str
+
+
+class KnowledgeSearchRequest(BaseModel):
+    query: str
+    top_k: int = 5
+
+
+@app.get("/api/knowledge/documents")
+def knowledge_documents():
+    return svc.knowledge_documents()
+
+
+@app.post("/api/knowledge/upload")
+def knowledge_upload(req: KnowledgeUploadRequest):
+    return svc.knowledge_upload(req.filename, req.content)
+
+
+@app.post("/api/knowledge/search")
+def knowledge_search(req: KnowledgeSearchRequest):
+    return svc.knowledge_search(req.query, req.top_k)
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="127.0.0.1", port=8000)
+
