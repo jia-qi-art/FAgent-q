@@ -265,13 +265,13 @@ function OCRDocPanel({ dataset, eventId }: any) {
   const [crossAnalysis, setCrossAnalysis] = useState("");
   const [uploading, setUploading] = useState(false);
   const [fileName, setFileName] = useState("");
-  const [statusMsg, setStatusMsg] = useState("上传工业 Word 文档（质检报告、工艺卡等），自动提取文字并抽取工艺参数、缺陷描述");
+  const [statusMsg, setStatusMsg] = useState("上传工业文档（Word / PDF，质检报告、工艺卡等），自动提取文字并抽取工艺参数、缺陷描述");
 
   const handleFile = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    if (!file.name.endsWith(".docx") && !file.name.endsWith(".doc")) {
-      setStatusMsg("仅支持 .docx 或 .doc 文件");
+    if (!file.name.endsWith(".docx") && !file.name.endsWith(".doc") && !file.name.endsWith(".pdf")) {
+      setStatusMsg("仅支持 .docx、.doc 或 .pdf 文件");
       return;
     }
     setUploading(true);
@@ -319,10 +319,10 @@ function OCRDocPanel({ dataset, eventId }: any) {
   const params = info.process_params || {};
 
   return <section className="panel ocr-panel">
-    <PanelTitle title="工厂文档智检" note="上传质检报告/工艺卡（Word） → 文字提取 → ErnieBot 抽取工艺参数、缺陷描述 → 跨模态关联传感器异常（图片 OCR 暂不支持）" />
+    <PanelTitle title="工厂文档智检" note="上传质检报告/工艺卡（Word / PDF） → 文字提取 → ErnieBot 抽取工艺参数、缺陷描述 → 跨模态关联传感器异常（图片 OCR 暂不支持）" />
     <div className="ocr-upload-row">
-      <label className="upload-btn">{uploading ? "处理中..." : "选择 Word 文档"}
-        <input type="file" accept=".docx,.doc" onChange={handleFile} disabled={uploading} style={{display:"none"}} />
+      <label className="upload-btn">{uploading ? "处理中..." : "选择文档"}
+        <input type="file" accept=".docx,.doc,.pdf" onChange={handleFile} disabled={uploading} style={{display:"none"}} />
       </label>
       <span className="ocr-status">{statusMsg}</span>
       {fileName && <span className="file-name-tag">{fileName}</span>}

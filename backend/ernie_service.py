@@ -13,6 +13,11 @@ import logging
 import os
 from typing import Any
 
+try:
+    from erniebot.errors import RequestLimitError
+except ImportError:
+    RequestLimitError = Exception
+
 logger = logging.getLogger(__name__)
 
 _INDUSTRIAL_SYSTEM_PROMPT = """你是一个工业时序异常诊断助手，负责根据 Relation-EVGAT 模型的检测结果为用户解答问题。
@@ -187,6 +192,10 @@ class ErnieService:
                 "model": self._model,
                 "error": None,
             }
+        except RequestLimitError:
+            logger.warning("ErnieBot API 日配额已用完")
+            return {"success": False, "answer": "", "model": self._model,
+                    "error": "API 日调用配额已用完，请明天再试或更换 API Key"}
         except Exception as exc:
             logger.exception("ErnieBot 调用失败")
             return {"success": False, "answer": "", "model": self._model, "error": str(exc)}
@@ -215,6 +224,9 @@ class ErnieService:
             # 尝试解析 JSON
             info = self._parse_json_response(raw)
             return {"success": True, "info": info, "raw": raw, "error": None}
+        except RequestLimitError:
+            logger.warning("ErnieBot API 日配额已用完（信息抽取）")
+            return {"success": False, "info": {}, "error": "API 日调用配额已用完，请明天再试或更换 API Key"}
         except Exception as exc:
             logger.exception("信息抽取失败")
             return {"success": False, "info": {}, "error": str(exc)}
@@ -255,6 +267,9 @@ class ErnieService:
                 "model": self._model,
                 "error": None,
             }
+        except RequestLimitError:
+            logger.warning("ErnieBot API 日配额已用完（跨模态分析）")
+            return {"success": False, "analysis": "", "error": "API 日调用配额已用完，请明天再试或更换 API Key"}
         except Exception as exc:
             logger.exception("跨模态分析失败")
             return {"success": False, "analysis": "", "error": str(exc)}

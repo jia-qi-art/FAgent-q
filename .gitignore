@@ -1,12 +1,22 @@
+# 前端依赖和构建产物
 node_modules/
 frontend/dist/
+frontend/node_modules/
+
+# Python 缓存和虚拟环境
 __pycache__/
 *.pyc
 .venv/
+venv/
+
+# 临时文件和运行产物
+tmp/
 outputs/jobs/
+frontend/_tmp_*/
 backend/.deps/
 backend/vendor/
-tmp/
-frontend/_tmp_*/
-/????????
-/_tmp_*
+
+# IDE 配置（可选，如果你想上传 .idea 就删掉这几行）
+.idea/
+.vscode/
+*.iml

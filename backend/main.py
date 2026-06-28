@@ -175,9 +175,14 @@ def document_extract(req: DocxRequest):
 @app.post("/api/document/extract-info")
 def document_extract_info(req: DocxRequest):
     """
-    DOCX 文档文字提取 → ErnieBot 抽取工业关键信息。
+    文档文字提取（支持 DOCX / PDF）→ ErnieBot 抽取工业关键信息。
     """
-    doc_result = svc.extract_docx_text(req.file_base64)
+    b64 = req.file_base64
+    is_pdf = "application/pdf" in b64.split(",", 1)[0] if "," in b64 else b64.startswith("JVBER")
+    if is_pdf:
+        doc_result = svc.extract_pdf_text(b64)
+    else:
+        doc_result = svc.extract_docx_text(b64)
     if not doc_result["success"]:
         raise HTTPException(status_code=400, detail=doc_result.get("error", "extraction failed"))
 
@@ -200,7 +205,8 @@ def cross_modal(req: CrossModalRequest):
         doc_info = req.doc_info or {}
         result = svc.cross_modal_analyze(req.dataset, req.doc_text, doc_info, req.event_id)
         if not result["success"]:
-            raise HTTPException(status_code=500, detail=result.get("error", "analysis failed"))
+            status_code = 429 if "配额" in (result.get("error") or "") else 500
+            raise HTTPException(status_code=status_code, detail=result.get("error", "analysis failed"))
         return result
     except FileNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc

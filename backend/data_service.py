@@ -527,6 +527,48 @@ def extract_docx_text(file_base64: str) -> dict[str, Any]:
             Path(tmp.name).unlink(missing_ok=True)
 
 
+def extract_pdf_text(file_base64: str) -> dict[str, Any]:
+    """从 base64 编码的 PDF 文档提取文字（PyPDF2）。"""
+    import base64
+    import tempfile
+
+    try:
+        _, data = ("", file_base64)
+        if "," in file_base64:
+            _, data = file_base64.split(",", 1)
+        file_bytes = base64.b64decode(data)
+    except Exception as exc:
+        return {"success": False, "text": "", "error": f"Base64 解码失败: {exc}"}
+
+    tmp = None
+    try:
+        tmp = tempfile.NamedTemporaryFile(suffix=".pdf", delete=False)
+        tmp.write(file_bytes)
+        tmp.close()
+
+        from PyPDF2 import PdfReader
+
+        reader = PdfReader(tmp.name)
+        paragraphs = []
+        for page in reader.pages:
+            text = page.extract_text()
+            if text:
+                for line in text.split("\n"):
+                    stripped = line.strip()
+                    if stripped:
+                        paragraphs.append(stripped)
+        text = "\n".join(paragraphs)
+        return {"success": True, "text": text, "paragraphs_count": len(paragraphs), "error": None}
+    except ImportError:
+        return {"success": False, "text": "", "error": "PyPDF2 未安装，请执行: pip install PyPDF2"}
+    except Exception as exc:
+        logger.exception("PDF 提取失败")
+        return {"success": False, "text": "", "error": str(exc)}
+    finally:
+        if tmp:
+            Path(tmp.name).unlink(missing_ok=True)
+
+
 def ocr_extract_image(image_base64: str) -> dict[str, Any]:
     """对 base64 编码的工厂文档图片执行 OCR 文字提取（DB + SVTR_LCNet）。"""
     import base64
